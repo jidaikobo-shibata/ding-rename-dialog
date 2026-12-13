@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+import GLib from 'gi://GLib';
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+const DING_UUID = 'ding@rastersoft.com';
+const MAX_START_FAILURES = 2;
+const STARTUP_TIME = 10 * GLib.USEC_PER_SEC;
+const DING_PATH = `/usr/share/gnome-shell/extensions/${DING_UUID}`;
+
+export default class DingRenameDialog extends Extension {
+    enable() {
+        const manager = Main.extensionManager;
+        this._stateSignal = manager.connect('extension-state-changed', (_manager, extension) => {
+            if (extension.uuid === DING_UUID)
+                this._attach(extension);
+        });
+        this._attach(manager.lookup(DING_UUID));
+    }
+
+    disable() {
+        Main.extensionManager.disconnect(this._stateSignal);
+        this._stateSignal = null;
+        if (!this._ding)
+            return;
+
+        if (this._ding.launchDesktop === this._launch)
+            delete this._ding.launchDesktop;
+        this._restart(this._ding);
+        this._ding = null;
+        this._launch = null;
+    }
+
+    _attach(extension) {
+        const ding = extension?.stateObj;
+        if (this._ding || ding?.path !== DING_PATH ||
+            typeof ding.launchDesktop !== 'function' || Object.hasOwn(ding, 'launchDesktop'))
+            return;
+
+        const original = ding.launchDesktop;
+        const overlayPath = this.path;
+        let failures = 0;
+        function recordFailure() {
+            failures++;
+            if (failures === MAX_START_FAILURES)
+                console.warn('DING Rename Dialog: switching to standard DING after repeated startup failures');
+        }
+
+        this._launch = function () {
+            if (failures >= MAX_START_FAILURES)
+                return original.call(this);
+
+            const startedAt = GLib.get_monotonic_time();
+            // DING constructs its executable and -P argument synchronously.
+            // Keep the real installation path for preferences and other calls.
+            Object.defineProperty(this, 'path', {value: overlayPath, configurable: true});
+            try {
+                original.call(this);
+            } catch (error) {
+                failures = MAX_START_FAILURES;
+                console.warn(`DING Rename Dialog: switching to standard DING: ${error}`);
+            } finally {
+                delete this.path;
+            }
+
+            if (failures >= MAX_START_FAILURES)
+                return original.call(this);
+
+            const child = this.data?.currentProcess?.subprocess;
+            if (!child) {
+                recordFailure();
+                return;
+            }
+
+            const launch = this.launchDesktop;
+            child.wait_async(null, (process, result) => {
+                process.wait_finish(result);
+                if (!this.data?.isEnabled || this.launchDesktop !== launch)
+                    return;
+                if (GLib.get_monotonic_time() - startedAt < STARTUP_TIME)
+                    recordFailure();
+                else
+                    failures = 0;
+            });
+        };
+        this._ding = ding;
+        ding.launchDesktop = this._launch;
+        this._restart(ding);
+    }
+
+    _restart(ding) {
+        // DING's existing wait handler clears the window client and relaunches.
+        const process = ding.data?.currentProcess;
+        if (ding.data?.isEnabled && process?.subprocess)
+            process.subprocess.send_signal(15);
+    }
+}
