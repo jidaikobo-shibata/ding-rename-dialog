@@ -18,7 +18,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
-/* exported AskRenamePopup */
+/* exported AskRenamePopup, requestShutdown */
 'use strict';
 const Atk = imports.gi.Atk;
 // Load GTK 3 before Gdk so GJS selects the matching Gdk typelib.
@@ -36,6 +36,19 @@ const WINDOW_MARGIN = 64;
 const ENTRY_PADDING = 56;
 const ID_ATTRIBUTES = 'id::file,time::created,time::created-nsec';
 const MOVE_FLAGS = Gio.FileCopyFlags.NOFOLLOW_SYMLINKS | Gio.FileCopyFlags.NO_FALLBACK_FOR_MOVE;
+let pendingRename = null;
+let stopping = false;
+
+function requestShutdown(stop) {
+    if (stopping)
+        return;
+
+    stopping = true;
+    if (pendingRename)
+        pendingRename.then(stop, stop);
+    else
+        stop();
+}
 
 function fileIdentity(file) {
     try {
@@ -107,9 +120,10 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         this._extensionManager = extensionManager;
         this._closeCB = closeCB;
         this._allowReturnOnSameName = allowReturnOnSameName;
-        this._fileItem = fileItem;
+        this._originalName = fileItem.fileName;
         this._originalFile = fileItem.file;
         this._originalIdentity = fileIdentity(this._originalFile);
+        this._sourceAvailable = this._originalIdentity !== null;
         this._pending = false;
         // Two trailing spaces use DING's existing Wayland dialog handling:
         // keep above desktop/application windows and hide from the window list.
@@ -152,17 +166,17 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
             if (response === Gtk.ResponseType.OK) {
                 this._do_rename();
             } else {
-                this.closeWindow();
+                this._dismiss();
             }
         });
         this.connectSignal(this._textArea, 'changed', () => {
-            if (this._fileItem && this._originalIdentity)
+            if (this._sourceAvailable)
                 this._error.hide();
             this._validate();
         });
         this.connectSignal(this._textArea, 'activate', this._do_rename.bind(this));
         this.connectSignal(this._window, 'delete-event', () => {
-            this.closeWindow();
+            this._dismiss();
             return true;
         });
         this.connectSignal(this._window, 'destroy', this._cleanAll.bind(this));
@@ -242,8 +256,8 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         if (this._closed) {
             return;
         }
-        this._fileItem = fileItem && this._matchesOriginal(fileItem.file) ? fileItem : null;
-        if (fileItem && !this._fileItem && !this._pending)
+        this._sourceAvailable = Boolean(fileItem && this._matchesOriginal(fileItem.file));
+        if (fileItem && !this._sourceAvailable && !this._pending)
             this._showSourceError();
         // Refreshing icons must not discard the text, selection or dialog.
         this._validate();
@@ -261,9 +275,9 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
 
     _validate() {
         const text = this._textArea.text;
-        const valid = !this._pending && this._originalIdentity && this._fileItem &&
+        const valid = !stopping && !this._pending && this._sourceAvailable &&
             text !== '' && text !== '.' && text !== '..' && !text.includes('/');
-        this._button.sensitive = Boolean(valid && (text === this._fileItem.fileName
+        this._button.sensitive = Boolean(valid && (text === this._originalName
             ? this._allowReturnOnSameName
             : !this._originalFile.get_parent().get_child(text).query_exists(null)));
     }
@@ -273,16 +287,15 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         if (!this._button.sensitive) {
             return;
         }
-        const fileItem = this._fileItem;
-        if (!this._matchesOriginal(fileItem.file)) {
-            this._fileItem = null;
+        if (!this._matchesOriginal(this._originalFile)) {
+            this._sourceAvailable = false;
             this._showSourceError();
             this._validate();
             return;
         }
         const name = this._textArea.text;
-        if (fileItem.fileName === name) {
-            this.closeWindow();
+        if (this._originalName === name) {
+            this._dismiss();
             return;
         }
 
@@ -292,20 +305,25 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         this._error.hide();
         this._validate();
 
-        renameVerified(this._originalFile, name, this._originalIdentity).then(
+        pendingRename = renameVerified(this._originalFile, name, this._originalIdentity);
+        pendingRename.then(
             () => this._finishRename(),
             error => this._finishRename(error.message));
     }
 
     _finishRename(errorMessage) {
+        pendingRename = null;
         this._pending = false;
         if (this._closed)
             return;
         if (!errorMessage) {
-            this.closeWindow();
+            this._dismiss();
             return;
         }
 
+        if (stopping)
+            console.warn(`DING Rename Dialog: ${errorMessage}`);
+        this._sourceAvailable = this._matchesOriginal(this._originalFile);
         this._textArea.editable = true;
         this._cancelButton.sensitive = true;
         this._error.label = `${_('Could not rename the item.')} ${errorMessage}`;
@@ -315,9 +333,23 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
     }
 
     closeWindow() {
-        if (this._closed || this._pending) {
+        if (this._closed || this._pending)
+            return;
+
+        // DING can apply a snapshot collected while the source was staged.
+        if (this._matchesOriginal(this._originalFile)) {
+            this._sourceAvailable = true;
+            this._validate();
             return;
         }
+
+        this._dismiss();
+    }
+
+    _dismiss() {
+        if (this._closed || this._pending)
+            return;
+
         this._closed = true;
         this._window.destroy();
     }

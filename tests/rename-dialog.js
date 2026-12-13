@@ -8,7 +8,7 @@ const System = imports.system;
 const appPath = GLib.build_filenamev([GLib.path_get_dirname(System.programPath), '..', 'app']);
 imports.searchPath.unshift(appPath, '/usr/share/gnome-shell/extensions/ding@rastersoft.com/app');
 // Match the launcher: let the module load GTK before the test accesses it.
-const {AskRenamePopup} = imports.askRenamePopup;
+const {AskRenamePopup, requestShutdown} = imports.askRenamePopup;
 const Gtk = imports.gi.Gtk;
 
 const temporaryPath = GLib.dir_make_tmp('ding-rename-test-XXXXXX');
@@ -92,6 +92,11 @@ try {
     check(count === 1, 'pending dialog remains open');
     waitForRename(dialog);
     check(!dialog._closed && dialog._error.visible, 'actual filesystem failure shown');
+    dialog.updateFileItem(null);
+    dialog.closeWindow();
+    check(!dialog._closed && dialog._error.visible && dialog._textArea.text === longName,
+        'a stale missing-file snapshot does not discard the error or its input');
+    check(dialog._button.sensitive, 'retry stays enabled after a stale snapshot for a restored source');
     check(dialog._textArea.text === longName && dialog._textArea.editable, 'failure keeps input editable');
 
     const newName = `renamed-${GLib.uuid_string_random()}.txt`;
@@ -127,7 +132,7 @@ try {
             'replacement at same path rejected with or without redraw');
         check(replacement.file.query_exists(null) && !temporaryDir.get_child(target).query_exists(null),
             'replacement file is untouched');
-        dialog.closeWindow();
+        dialog._window.response(Gtk.ResponseType.CANCEL);
     }
 
     const racedItem = createItem('audit-race.txt');
@@ -135,6 +140,7 @@ try {
     dialog._textArea.text = 'audit-race-result.txt';
     const matchesOriginal = dialog._matchesOriginal.bind(dialog);
     dialog._matchesOriginal = file => {
+        dialog._matchesOriginal = matchesOriginal;
         const matched = matchesOriginal(file);
         file.set_display_name('audit-race-original.txt', null);
         GLib.file_set_contents(file.get_path(), 'replacement after check');
@@ -147,13 +153,14 @@ try {
     check(loaded && imports.byteArray.toString(bytes) === 'replacement after check' &&
         !temporaryDir.get_child('audit-race-result.txt').query_exists(null),
         'replacement is restored under its own name instead of being renamed');
-    dialog.closeWindow();
+    dialog._window.response(Gtk.ResponseType.CANCEL);
 
     const collisionItem = createItem('collision-source.txt');
     dialog = open(collisionItem);
     dialog._textArea.text = 'collision-target.txt';
     const matchesBeforeCollision = dialog._matchesOriginal.bind(dialog);
     dialog._matchesOriginal = file => {
+        dialog._matchesOriginal = matchesBeforeCollision;
         const matched = matchesBeforeCollision(file);
         GLib.file_set_contents(temporaryDir.get_child('collision-target.txt').get_path(), 'existing destination');
         return matched;
@@ -164,7 +171,7 @@ try {
         'a destination created after validation is preserved and the source is restored');
     const [, destinationBytes] = temporaryDir.get_child('collision-target.txt').load_contents(null);
     check(imports.byteArray.toString(destinationBytes) === 'existing destination', 'destination is not overwritten');
-    dialog.closeWindow();
+    dialog._window.response(Gtk.ResponseType.CANCEL);
 
     const folder = createItem('folder.name', true);
     dialog = open(folder, true);
@@ -211,8 +218,20 @@ try {
             'the open dialog shrinks to DING work area when a wide dock reserves space');
         delete manager._desktops;
     }
-    dialog.closeWindow();
-    print('PASS: real rename, filesystem error and retry, replacement guard, bounded width, selection, cancellation');
+    dialog._window.response(Gtk.ResponseType.CANCEL);
+    const shutdownItem = createItem('before-shutdown.txt');
+    dialog = open(shutdownItem);
+    dialog._textArea.text = 'after-shutdown.txt';
+    dialog._textArea.emit('activate');
+    let stopped = 0;
+    requestShutdown(() => stopped++);
+    requestShutdown(() => stopped++);
+    check(stopped === 0 && dialog._pending, 'restart waits for the active filesystem operation');
+    waitForRename(dialog);
+    check(stopped === 1 && dialog._closed && temporaryDir.get_child('after-shutdown.txt').query_exists(null),
+        'restart completes once, after the pending rename');
+
+    print('PASS: rename and recovery, stale redraw, replacement guard, bounded width, deferred shutdown');
 } finally {
     const entries = temporaryDir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
     let entry;
