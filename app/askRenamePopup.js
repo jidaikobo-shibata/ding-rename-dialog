@@ -21,8 +21,9 @@
 /* exported AskRenamePopup */
 'use strict';
 const Atk = imports.gi.Atk;
-const Gdk = imports.gi.Gdk;
+// Load GTK 3 before Gdk so GJS selects the matching Gdk typelib.
 const Gtk = imports.gi.Gtk;
+const Gdk = imports.gi.Gdk;
 const Gio = imports.gi.Gio;
 const GLib = imports.gi.GLib;
 const DesktopIconsUtil = imports.desktopIconsUtil;

@@ -3,11 +3,13 @@
 // Run with gjs under an isolated Wayland compositor.
 'use strict';
 imports.gi.versions.Gtk = '3.0';
-const {Gtk, Gio, GLib} = imports.gi;
+const {Gio, GLib} = imports.gi;
 const System = imports.system;
 const appPath = GLib.build_filenamev([GLib.path_get_dirname(System.programPath), '..', 'app']);
 imports.searchPath.unshift(appPath, '/usr/share/gnome-shell/extensions/ding@rastersoft.com/app');
+// Match the launcher: let the module load GTK before the test accesses it.
 const {AskRenamePopup} = imports.askRenamePopup;
+const Gtk = imports.gi.Gtk;
 
 const temporaryPath = GLib.dir_make_tmp('ding-rename-test-XXXXXX');
 const temporaryDir = Gio.File.new_for_path(temporaryPath);
