@@ -34,15 +34,20 @@ const _ = Gettext.gettext;
 const DEFAULT_WIDTH = 440;
 const WINDOW_MARGIN = 64;
 const ENTRY_PADDING = 56;
-const ID_ATTRIBUTES = 'id::file,time::created,time::created-nsec';
+const ID_ATTRIBUTES = 'id::file,time::created,time::created-nsec,unix::device,unix::inode';
+const RENAME_HELPER = GLib.build_filenamev([imports.searchPath[0], 'rename-file.py']);
 
 function fileIdentity(file) {
     try {
         const info = file.query_info(ID_ATTRIBUTES, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
         const id = info.get_attribute_string('id::file');
-        if (!id)
+        if (!id || !info.has_attribute('unix::device') || !info.has_attribute('unix::inode'))
             return null;
-        return `${id}:${info.get_attribute_uint64('time::created')}:${info.get_attribute_uint32('time::created-nsec')}`;
+        return {
+            id: `${id}:${info.get_attribute_uint64('time::created')}:${info.get_attribute_uint32('time::created-nsec')}`,
+            device: info.get_attribute_as_string('unix::device'),
+            inode: info.get_attribute_as_string('unix::inode'),
+        };
     } catch {
         return null;
     }
@@ -123,19 +128,15 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         const sourceWindow = fileItem.container?.get_window();
         const monitor = (sourceWindow ? display.get_monitor_at_window(sourceWindow) : null) ??
             display.get_primary_monitor() ?? display.get_monitor(0);
-        this._updateSizeLimit(monitor);
+        this._updateSizeLimit(monitor, fileItem._grid?.gridGlobalRectangle);
         const [textWidth] = this._textArea.create_pango_layout(fileItem.fileName).get_pixel_size();
         this._window.set_default_size(Math.min(Math.max(DEFAULT_WIDTH, textWidth + ENTRY_PADDING),
             this._widthLimit ?? DEFAULT_WIDTH), -1);
-        this.connectSignal(this._window, 'configure-event', () => {
-            const surface = this._window.get_window();
-            const currentMonitor = surface && display.get_monitor_at_window(surface);
-            if (this._updateSizeLimit(currentMonitor)) {
-                const [width, height] = this._window.get_size();
-                if (width > this._widthLimit || height > this._heightLimit)
-                    this._window.resize(Math.min(width, this._widthLimit), Math.min(height, this._heightLimit));
-            }
-            return false;
+        // Wayland does not always send a configure event for a move between
+        // outputs with the same scale, or when a panel changes the work area.
+        this._sizeTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
+            this._refreshSizeLimit(display);
+            return GLib.SOURCE_CONTINUE;
         });
         this._window.show_all();
         this._window.present();
@@ -144,15 +145,31 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         this._textArea.select_region(0, Array.from(fileItem.fileName.slice(0, offset)).length);
     }
 
-    _updateSizeLimit(monitor) {
+    _refreshSizeLimit(display) {
+        const surface = this._window.get_window();
+        const monitor = surface && display.get_monitor_at_window(surface);
+        if (!monitor)
+            return;
+
+        const grid = this._extensionManager._desktops?.find(desktop => {
+            const window = desktop._window?.get_window();
+            return window && display.get_monitor_at_window(window) === monitor;
+        });
+        if (this._updateSizeLimit(monitor, grid?.gridGlobalRectangle)) {
+            const [width, height] = this._window.get_size();
+            if (width > this._widthLimit || height > this._heightLimit)
+                this._window.resize(Math.min(width, this._widthLimit), Math.min(height, this._heightLimit));
+        }
+    }
+
+    _updateSizeLimit(monitor, gridArea) {
         if (!monitor)
             return false;
 
         const workArea = monitor.get_workarea();
-        // Reserve space for window decorations and panels on Wayland backends
-        // that report the full monitor as their work area.
-        const width = Math.max(1, workArea.width - WINDOW_MARGIN);
-        const height = Math.max(1, workArea.height - WINDOW_MARGIN);
+        // DING's grid excludes space reserved by GNOME Shell for panels and docks.
+        const width = Math.max(1, Math.min(workArea.width, gridArea?.width || workArea.width) - WINDOW_MARGIN);
+        const height = Math.max(1, Math.min(workArea.height, gridArea?.height || workArea.height) - WINDOW_MARGIN);
         if (width === this._widthLimit && height === this._heightLimit)
             return false;
 
@@ -167,6 +184,7 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
 
     _cleanAll() {
         this._closed = true;
+        GLib.source_remove(this._sizeTimer);
         this.disconnectAllSignals();
         this._extensionManager.hidePopup();
         this._closeCB();
@@ -185,7 +203,7 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
 
     _matchesOriginal(file) {
         return this._originalIdentity !== null && this._originalFile.equal(file) &&
-            fileIdentity(file) === this._originalIdentity;
+            fileIdentity(file)?.id === this._originalIdentity.id;
     }
 
     _showSourceError() {
@@ -226,24 +244,42 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         this._error.hide();
         this._validate();
 
-        this._originalFile.set_display_name_async(name, GLib.PRIORITY_DEFAULT, null, (file, result) => {
-            this._pending = false;
-            try {
-                file.set_display_name_finish(result);
-            } catch (error) {
-                if (this._closed)
-                    return;
-                this._textArea.editable = true;
-                this._cancelButton.sensitive = true;
-                this._error.label = `${_('Could not rename the item.')} ${error.message}`;
-                this._error.show();
-                this._validate();
-                this._textArea.grab_focus_without_selecting();
-                return;
-            }
+        try {
+            const {device, inode} = this._originalIdentity;
+            const process = Gio.Subprocess.new(
+                ['/usr/bin/python3', '-I', RENAME_HELPER, this._originalFile.get_path(), name, device, inode],
+                Gio.SubprocessFlags.STDERR_PIPE);
+            process.communicate_utf8_async(null, null, (child, result) => {
+                let errorMessage;
+                try {
+                    const [, , stderr] = child.communicate_utf8_finish(result);
+                    if (!child.get_successful())
+                        errorMessage = stderr.trim() || _('The rename process did not finish.');
+                } catch (error) {
+                    errorMessage = error.message;
+                }
+                this._finishRename(errorMessage);
+            });
+        } catch (error) {
+            this._finishRename(error.message);
+        }
+    }
 
+    _finishRename(errorMessage) {
+        this._pending = false;
+        if (this._closed)
+            return;
+        if (!errorMessage) {
             this.closeWindow();
-        });
+            return;
+        }
+
+        this._textArea.editable = true;
+        this._cancelButton.sensitive = true;
+        this._error.label = `${_('Could not rename the item.')} ${errorMessage}`;
+        this._error.show();
+        this._validate();
+        this._textArea.grab_focus_without_selecting();
     }
 
     closeWindow() {

@@ -130,6 +130,42 @@ try {
         dialog.closeWindow();
     }
 
+    const racedItem = createItem('audit-race.txt');
+    dialog = open(racedItem);
+    dialog._textArea.text = 'audit-race-result.txt';
+    const matchesOriginal = dialog._matchesOriginal.bind(dialog);
+    dialog._matchesOriginal = file => {
+        const matched = matchesOriginal(file);
+        file.set_display_name('audit-race-original.txt', null);
+        GLib.file_set_contents(file.get_path(), 'replacement after check');
+        return matched;
+    };
+    dialog._textArea.emit('activate');
+    waitForRename(dialog);
+    check(!dialog._closed && dialog._error.visible, 'replacement after the last UI check is rejected');
+    const [loaded, bytes] = racedItem.file.load_contents(null);
+    check(loaded && imports.byteArray.toString(bytes) === 'replacement after check' &&
+        !temporaryDir.get_child('audit-race-result.txt').query_exists(null),
+        'replacement is restored under its own name instead of being renamed');
+    dialog.closeWindow();
+
+    const collisionItem = createItem('collision-source.txt');
+    dialog = open(collisionItem);
+    dialog._textArea.text = 'collision-target.txt';
+    const matchesBeforeCollision = dialog._matchesOriginal.bind(dialog);
+    dialog._matchesOriginal = file => {
+        const matched = matchesBeforeCollision(file);
+        GLib.file_set_contents(temporaryDir.get_child('collision-target.txt').get_path(), 'existing destination');
+        return matched;
+    };
+    dialog._textArea.emit('activate');
+    waitForRename(dialog);
+    check(!dialog._closed && dialog._error.visible && collisionItem.file.query_exists(null),
+        'a destination created after validation is preserved and the source is restored');
+    const [, destinationBytes] = temporaryDir.get_child('collision-target.txt').load_contents(null);
+    check(imports.byteArray.toString(destinationBytes) === 'existing destination', 'destination is not overwritten');
+    dialog.closeWindow();
+
     const folder = createItem('folder.name', true);
     dialog = open(folder, true);
     check(dialog._button.sensitive, 'new-folder unchanged name accepted');
@@ -165,6 +201,16 @@ try {
     dialog._window.resize(workWidth * 2, 180);
     settleWindow();
     check(dialog._window.get_size()[0] <= workWidth - 32, 'window cannot grow past the width limit');
+    if (workWidth > 650) {
+        // DING supplies work area geometry separately from the Wayland monitor.
+        const dockArea = {width: workWidth - 140, height: monitor.get_workarea().height};
+        manager._desktops = [{_window: dialog._window, gridGlobalRectangle: dockArea}];
+        settleWindow();
+        settleWindow();
+        check(dialog._widthLimit === dockArea.width - 64 && dialog._window.get_size()[0] <= dockArea.width,
+            'the open dialog shrinks to DING work area when a wide dock reserves space');
+        delete manager._desktops;
+    }
     dialog.closeWindow();
     print('PASS: real rename, filesystem error and retry, replacement guard, bounded width, selection, cancellation');
 } finally {
