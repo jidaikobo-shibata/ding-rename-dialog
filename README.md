@@ -1,29 +1,13 @@
 # DING Rename Dialog
 
-Ubuntu 標準の Desktop Icons NG（DING）の名前変更を、独立した GTK ダイアログで開く GNOME Shell 拡張です。GNOME Shell 50 と Ubuntu パッケージ `46+really47.0.9-1ubuntu5` を対象としています。
+Ubuntu 標準の Desktop Icons NG に独立した名前変更ダイアログを追加する GNOME Shell 50 向け拡張です。
+
+![名前変更ダイアログ。meeting-notes.txt の拡張子を除いた部分が選択されている](docs/rename-dialog.png)
 
 ## 使い方
 
-1. GNOME の「拡張機能」で標準の「Desktop Icons NG (DING)」と「DING Rename Dialog」を有効にします。ローカル版「Desktop Icons NG (Sushi local fix)」から移行する場合は、標準版と入れ替えてください。
-2. デスクトップのファイルかフォルダーを選択し、F2 を押すか、右クリックメニューの「名前を変更…」を選びます。
-3. 入力欄には最初からフォーカスが当たり、ファイルは拡張子を除いた名前が選択されます。Enter で確定し、Esc でキャンセルします。
+1. このリポジトリをユーザーの GNOME Shell 拡張ディレクトリに `ding-rename-dialog@jidaikobo.shibata` という名前で配置します。
+2. 「拡張機能」で標準の Desktop Icons NG と DING Rename Dialog を有効にします。一覧に出ない場合はログインし直してください。
+3. デスクトップ上の項目を選んで **F2**。**Enter** で確定、**Esc** でキャンセルします。
 
-「DING Rename Dialog」が一覧に現れない場合は、一度ログアウトしてログインし直してください。拡張の有効化・無効化で DING のプロセスが再起動し、デスクトップのアイコンが一時的に消えます。無効にすると DING 標準の名前変更に戻ります。
-
-## 実装と確認
-
-DING は別の GJS プロセスで動くため、この拡張は Shell 内の DING インスタンスの起動処理を一時的に差し替えます。起動スクリプトが移植した名前変更モジュールを先に読み込み、その後は Ubuntu パッケージの DING を実行します。Sushi や ZIP 展開には、標準 DING の処理が使われます。差し替え版が起動後 10 秒以内に連続で 2 回終了した場合は、標準 DING の起動に戻ります。差し替えを再試行するには、この拡張を無効化してから有効化します。
-
-設定と D-Bus を分離した Wayland 環境で、リポジトリ直下から `gjs tests/rename-dialog.js` を実行すると、入力検証、初期選択、アイコン再描画時の入力保持、確定・キャンセル、名前変更依頼が失敗した際の入力保持と再試行を検証できます。実デスクトップでの前面表示とキーボードフォーカスは手動で確認してください。
-
-## ライセンス
-
-この拡張は GNU General Public License v3.0 only（GPL-3.0-only）で配布します。ライセンス全文は同梱の LICENSE を参照してください。
-
-名前変更ダイアログは [Desktop Icons NG](https://gitlab.com/rastersoft/desktop-icons-ng) のローカル改修版をもとに、2026年12月13日に分離・改変しました。移植元の著作権表示はソース内に保持しています。
-
-### 開発記録
-
-ローカル版の名前変更機能を分離し、配布パッケージのファイルを編集せずに使えるよう、DING のプロセス起動時にモジュールを差し替えました。分離した Wayland での GTK テストと、検証用の DING を置いたヘッドレス GNOME Shell での起動・無効化テストが通りました。次の確認は、通常のデスクトップで F2 と右クリックから起動し、前面表示と実キーボード入力を試すことです。
-
-監査後の修正で、差し替え起動の失敗時に標準 DING へ戻る処理と、ファイルマネージャーからの結果を待ち、失敗理由を表示して入力を残す処理を追加しました。実画面での前面表示とキーボード操作の確認は引き続き必要です。
+[GPL-3.0-only](LICENSE)。ダイアログは [Desktop Icons NG](https://gitlab.com/rastersoft/desktop-icons-ng) のローカル改修版から 2026年12月13日に分離・改変しました。
