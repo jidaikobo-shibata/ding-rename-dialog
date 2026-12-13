@@ -48,6 +48,15 @@ function waitForRename(dialog) {
     check(!expired, 'rename completes within five seconds');
 }
 
+function settleWindow() {
+    const resizeLoop = new GLib.MainLoop(null, false);
+    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
+        resizeLoop.quit();
+        return GLib.SOURCE_REMOVE;
+    });
+    resizeLoop.run();
+}
+
 try {
     const item = createItem('example.txt');
     let dialog = open(item);
@@ -55,6 +64,15 @@ try {
     check(dialog._window.get_transient_for() === null, 'not attached to desktop');
     check(dialog._window.get_title().endsWith('  '), 'DING foreground convention');
     check(dialog._window.get_focus() === dialog._textArea, 'entry is GTK focus target');
+    settleWindow();
+    const [shortWidth] = dialog._window.get_size();
+    check(dialog._window.resizable, 'dialog can be resized');
+    if (dialog._widthLimit > 650) {
+        const [, height] = dialog._window.get_size();
+        dialog._window.resize(shortWidth + 48, height);
+        settleWindow();
+        check(dialog._window.get_size()[0] > shortWidth, 'dialog can be widened within the limit');
+    }
     const selection = dialog._textArea.get_selection_bounds();
     check(selection[0] && selection[2] === 7, 'filename selected without extension');
     check(!dialog._button.sensitive, 'unchanged name disabled');
@@ -128,7 +146,25 @@ try {
     check(unicodeSelection[0] && unicodeSelection[2] === 3, 'Unicode filename selected without extension');
     dialog._window.response(Gtk.ResponseType.CANCEL);
     check(count === 0, 'cancel cleans up');
-    print('PASS: real rename, filesystem error and retry, replacement guard, selection, cancellation');
+    const wideName = `${'W'.repeat(235)}.txt`;
+    dialog = open(createItem(wideName));
+    settleWindow();
+    const display = dialog._window.get_display();
+    const monitor = display.get_monitor_at_window(dialog._window.get_window()) ?? display.get_monitor(0);
+    const {width: workWidth} = monitor.get_workarea();
+    const [wideWidth] = dialog._window.get_size();
+    check(wideWidth >= shortWidth && wideWidth <= workWidth - 32,
+        `initial width fits work area: ${wideWidth} within ${workWidth}`);
+    if (workWidth > 650)
+        check(wideWidth > shortWidth, 'long filenames get a wider dialog where there is room');
+    dialog._textArea.set_position(-1);
+    check(dialog._textArea.text === wideName && dialog._textArea.get_position() === wideName.length,
+        'the entire filename is retained and editable at the end');
+    dialog._window.resize(workWidth * 2, 180);
+    settleWindow();
+    check(dialog._window.get_size()[0] <= workWidth - 32, 'window cannot grow past the width limit');
+    dialog.closeWindow();
+    print('PASS: real rename, filesystem error and retry, replacement guard, bounded width, selection, cancellation');
 } finally {
     const entries = temporaryDir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
     let entry;

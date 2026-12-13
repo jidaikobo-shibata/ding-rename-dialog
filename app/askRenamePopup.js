@@ -21,6 +21,7 @@
 /* exported AskRenamePopup */
 'use strict';
 const Atk = imports.gi.Atk;
+const Gdk = imports.gi.Gdk;
 const Gtk = imports.gi.Gtk;
 const Gio = imports.gi.Gio;
 const GLib = imports.gi.GLib;
@@ -29,6 +30,9 @@ const Gettext = imports.gettext.domain('ding');
 const SignalManager = imports.signalManager;
 
 const _ = Gettext.gettext;
+const DEFAULT_WIDTH = 440;
+const WINDOW_MARGIN = 64;
+const ENTRY_PADDING = 56;
 const ID_ATTRIBUTES = 'id::file,time::created,time::created-nsec';
 
 function fileIdentity(file) {
@@ -59,7 +63,7 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         this._window = new Gtk.Dialog({
             title: _('Rename') + '  ',
             application: extensionManager.mainApp,
-            resizable: false,
+            resizable: true,
             window_position: Gtk.WindowPosition.CENTER,
         });
         let contentBox = new Gtk.Grid({
@@ -74,10 +78,10 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
             halign: Gtk.Align.START,
         });
         contentBox.attach(label, 0, 0, 2, 1);
-        this._textArea = new Gtk.Entry();
+        this._textArea = new Gtk.Entry({hexpand: true, width_chars: 1});
         this._textArea.text = fileItem.fileName;
         this._textArea.get_accessible().add_relationship(Atk.RelationType.LABELLED_BY, label.get_accessible());
-        contentBox.attach(this._textArea, 0, 1, 1, 1);
+        contentBox.attach(this._textArea, 0, 1, 2, 1);
         this._error = new Gtk.Label({
             halign: Gtk.Align.START,
             wrap: true,
@@ -114,11 +118,50 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         this._validate();
         if (!this._originalIdentity)
             this._showSourceError();
+        const display = this._window.get_display();
+        const sourceWindow = fileItem.container?.get_window();
+        const monitor = (sourceWindow ? display.get_monitor_at_window(sourceWindow) : null) ??
+            display.get_primary_monitor() ?? display.get_monitor(0);
+        this._updateSizeLimit(monitor);
+        const [textWidth] = this._textArea.create_pango_layout(fileItem.fileName).get_pixel_size();
+        this._window.set_default_size(Math.min(Math.max(DEFAULT_WIDTH, textWidth + ENTRY_PADDING),
+            this._widthLimit ?? DEFAULT_WIDTH), -1);
+        this.connectSignal(this._window, 'configure-event', () => {
+            const surface = this._window.get_window();
+            const currentMonitor = surface && display.get_monitor_at_window(surface);
+            if (this._updateSizeLimit(currentMonitor)) {
+                const [width, height] = this._window.get_size();
+                if (width > this._widthLimit || height > this._heightLimit)
+                    this._window.resize(Math.min(width, this._widthLimit), Math.min(height, this._heightLimit));
+            }
+            return false;
+        });
         this._window.show_all();
         this._window.present();
         this._textArea.grab_focus_without_selecting();
         const {offset} = DesktopIconsUtil.getFileExtensionOffset(fileItem.fileName, {isDirectory: fileItem.isDirectory});
         this._textArea.select_region(0, Array.from(fileItem.fileName.slice(0, offset)).length);
+    }
+
+    _updateSizeLimit(monitor) {
+        if (!monitor)
+            return false;
+
+        const workArea = monitor.get_workarea();
+        // Reserve space for window decorations and panels on Wayland backends
+        // that report the full monitor as their work area.
+        const width = Math.max(1, workArea.width - WINDOW_MARGIN);
+        const height = Math.max(1, workArea.height - WINDOW_MARGIN);
+        if (width === this._widthLimit && height === this._heightLimit)
+            return false;
+
+        this._widthLimit = width;
+        this._heightLimit = height;
+        const geometry = new Gdk.Geometry();
+        geometry.max_width = width;
+        geometry.max_height = height;
+        this._window.set_geometry_hints(null, geometry, Gdk.WindowHints.MAX_SIZE);
+        return true;
     }
 
     _cleanAll() {
