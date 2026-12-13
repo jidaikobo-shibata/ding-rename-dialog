@@ -34,22 +34,70 @@ const _ = Gettext.gettext;
 const DEFAULT_WIDTH = 440;
 const WINDOW_MARGIN = 64;
 const ENTRY_PADDING = 56;
-const ID_ATTRIBUTES = 'id::file,time::created,time::created-nsec,unix::device,unix::inode';
-const RENAME_HELPER = GLib.build_filenamev([imports.searchPath[0], 'rename-file.py']);
+const ID_ATTRIBUTES = 'id::file,time::created,time::created-nsec';
+const MOVE_FLAGS = Gio.FileCopyFlags.NOFOLLOW_SYMLINKS | Gio.FileCopyFlags.NO_FALLBACK_FOR_MOVE;
 
 function fileIdentity(file) {
     try {
         const info = file.query_info(ID_ATTRIBUTES, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
         const id = info.get_attribute_string('id::file');
-        if (!id || !info.has_attribute('unix::device') || !info.has_attribute('unix::inode'))
-            return null;
-        return {
-            id: `${id}:${info.get_attribute_uint64('time::created')}:${info.get_attribute_uint32('time::created-nsec')}`,
-            device: info.get_attribute_as_string('unix::device'),
-            inode: info.get_attribute_as_string('unix::inode'),
-        };
+        return id
+            ? `${id}:${info.get_attribute_uint64('time::created')}:${info.get_attribute_uint32('time::created-nsec')}`
+            : null;
     } catch {
         return null;
+    }
+}
+
+function moveFile(source, destination) {
+    // GIO checks for an existing destination. The local backend's subsequent
+    // rename is separate from that check, including when restoring the source.
+    return new Promise((resolve, reject) => {
+        source.move_async(destination, MOVE_FLAGS, GLib.PRIORITY_DEFAULT, null, null, (file, result) => {
+            try {
+                file.move_finish(result);
+                resolve();
+            } catch (error) {
+                reject(error);
+            }
+        });
+    });
+}
+
+async function renameVerified(source, name, identity) {
+    const parent = source.get_parent();
+    const destination = parent.get_child_for_display_name(name);
+    const staging = parent.get_child(`.ding-rename-${GLib.uuid_string_random()}`);
+    staging.make_directory(null);
+    const staged = staging.get_child(source.get_basename());
+    let needsRestore = false;
+    try {
+        staging.set_attribute_uint32('unix::mode', 0o700, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+        await moveFile(source, staged);
+        needsRestore = true;
+        if (fileIdentity(staged) !== identity)
+            throw new Error(_('The original item has been replaced.'));
+        await moveFile(staged, destination);
+        needsRestore = false;
+    } catch (error) {
+        if (needsRestore) {
+            try {
+                await moveFile(staged, source);
+                needsRestore = false;
+            } catch {
+                const message = _('Could not restore the item. It is preserved at %s.');
+                throw new Error(message.replace('%s', () => staged.get_parse_name()));
+            }
+        }
+        throw error;
+    } finally {
+        if (!needsRestore) {
+            try {
+                staging.delete(null);
+            } catch (error) {
+                console.warn(`DING Rename Dialog: could not remove temporary directory: ${error.message}`);
+            }
+        }
     }
 }
 
@@ -203,7 +251,7 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
 
     _matchesOriginal(file) {
         return this._originalIdentity !== null && this._originalFile.equal(file) &&
-            fileIdentity(file)?.id === this._originalIdentity.id;
+            fileIdentity(file) === this._originalIdentity;
     }
 
     _showSourceError() {
@@ -244,25 +292,9 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         this._error.hide();
         this._validate();
 
-        try {
-            const {device, inode} = this._originalIdentity;
-            const process = Gio.Subprocess.new(
-                ['/usr/bin/python3', '-I', RENAME_HELPER, this._originalFile.get_path(), name, device, inode],
-                Gio.SubprocessFlags.STDERR_PIPE);
-            process.communicate_utf8_async(null, null, (child, result) => {
-                let errorMessage;
-                try {
-                    const [, , stderr] = child.communicate_utf8_finish(result);
-                    if (!child.get_successful())
-                        errorMessage = stderr.trim() || _('The rename process did not finish.');
-                } catch (error) {
-                    errorMessage = error.message;
-                }
-                this._finishRename(errorMessage);
-            });
-        } catch (error) {
-            this._finishRename(error.message);
-        }
+        renameVerified(this._originalFile, name, this._originalIdentity).then(
+            () => this._finishRename(),
+            error => this._finishRename(error.message));
     }
 
     _finishRename(errorMessage) {

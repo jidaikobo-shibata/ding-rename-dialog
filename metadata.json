@@ -3,6 +3,5 @@
     "name": "DING Rename Dialog",
     "description": "Opens a keyboard-focused rename dialog for Desktop Icons NG.",
     "shell-version": ["50"],
-    "url": "https://github.com/jidaikobo-shibata/ding-rename-dialog",
-    "version": 1
+    "url": "https://github.com/jidaikobo-shibata/ding-rename-dialog"
 }

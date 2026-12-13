@@ -10,6 +10,6 @@ Ubuntu 標準の Desktop Icons NG とローカル版 `ding-sushi@jidaikobo.shiba
 2. 「拡張機能」で使う DING（標準版かローカル版のどちらか）と DING Rename Dialog を有効にします。一覧に出ない場合はログインし直してください。
 3. デスクトップ上の項目を選んで **F2**。**Enter** で確定、**Esc** でキャンセルします。
 
-名前変更には Ubuntu の Python 3 と、上書きを禁止した移動に対応する Linux ファイルシステムが必要です。Nautilus の「元に戻す」履歴には入りません。中断や競合で復元できないファイルは、元のフォルダー内の隠しディレクトリ `.ding-rename-…` に元の名前で残ります。
+名前変更は GJS と GIO で実行します。Nautilus の「元に戻す」履歴には入りません。GIO は移動前に変更先の存在を確認しますが、確認と移動の間に別プロセスが同じ名前を作ると競合する場合があります。復元時の元の名前にも同じ制約があります。中断や復元エラーで残ったファイルは、元のフォルダー内の隠しディレクトリ `.ding-rename-…` で確認できます。
 
 [GPL-3.0-only](LICENSE)。ダイアログは [Desktop Icons NG](https://gitlab.com/rastersoft/desktop-icons-ng) のローカル改修版から 2026年12月13日に分離・改変しました。

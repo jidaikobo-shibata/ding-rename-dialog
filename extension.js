@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
@@ -32,11 +33,14 @@ export default class DingRenameDialog extends Extension {
         if (!this._ding)
             return;
 
-        if (this._ding.launchDesktop === this._launch)
-            delete this._ding.launchDesktop;
-        this._restart(this._ding);
+        const ding = this._ding;
+        if (ding.launchDesktop === this._launch)
+            delete ding.launchDesktop;
+        this._launchWait.cancel();
+        this._launchWait = null;
         this._ding = null;
         this._launch = null;
+        this._restart(ding);
     }
 
     _sync() {
@@ -54,6 +58,7 @@ export default class DingRenameDialog extends Extension {
             return;
 
         const original = ding.launchDesktop;
+        const launchWait = new Gio.Cancellable();
         const overlayPath = useSushi ? GLib.build_filenamev([this.path, 'sushi']) : this.path;
         let failures = 0;
         function recordFailure() {
@@ -89,8 +94,14 @@ export default class DingRenameDialog extends Extension {
             }
 
             const launch = this.launchDesktop;
-            child.wait_async(null, (process, result) => {
-                process.wait_finish(result);
+            child.wait_async(launchWait, (process, result) => {
+                try {
+                    process.wait_finish(result);
+                } catch (error) {
+                    if (!error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.CANCELLED))
+                        console.warn(`DING Rename Dialog: could not watch the DING process: ${error.message}`);
+                    return;
+                }
                 if (!this.data?.isEnabled || this.launchDesktop !== launch)
                     return;
                 if (GLib.get_monotonic_time() - startedAt < STARTUP_TIME)
@@ -100,6 +111,7 @@ export default class DingRenameDialog extends Extension {
             });
         };
         this._ding = ding;
+        this._launchWait = launchWait;
         ding.launchDesktop = this._launch;
         this._restart(ding);
     }
