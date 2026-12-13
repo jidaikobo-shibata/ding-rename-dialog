@@ -24,12 +24,24 @@ const Atk = imports.gi.Atk;
 const Gtk = imports.gi.Gtk;
 const Gio = imports.gi.Gio;
 const GLib = imports.gi.GLib;
-const DBusUtils = imports.dbusUtils;
 const DesktopIconsUtil = imports.desktopIconsUtil;
 const Gettext = imports.gettext.domain('ding');
 const SignalManager = imports.signalManager;
 
 const _ = Gettext.gettext;
+const ID_ATTRIBUTES = 'id::file,time::created,time::created-nsec';
+
+function fileIdentity(file) {
+    try {
+        const info = file.query_info(ID_ATTRIBUTES, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+        const id = info.get_attribute_string('id::file');
+        if (!id)
+            return null;
+        return `${id}:${info.get_attribute_uint64('time::created')}:${info.get_attribute_uint32('time::created-nsec')}`;
+    } catch {
+        return null;
+    }
+}
 
 var AskRenamePopup = class extends SignalManager.SignalManager {
     constructor(extensionManager, fileItem, allowReturnOnSameName, closeCB) {
@@ -37,8 +49,9 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         this._extensionManager = extensionManager;
         this._closeCB = closeCB;
         this._allowReturnOnSameName = allowReturnOnSameName;
-        this._desktopPath = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP);
         this._fileItem = fileItem;
+        this._originalFile = fileItem.file;
+        this._originalIdentity = fileIdentity(this._originalFile);
         this._pending = false;
         // Two trailing spaces use DING's existing Wayland dialog handling:
         // keep above desktop/application windows and hide from the window list.
@@ -85,7 +98,8 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
             }
         });
         this.connectSignal(this._textArea, 'changed', () => {
-            this._error.hide();
+            if (this._fileItem && this._originalIdentity)
+                this._error.hide();
             this._validate();
         });
         this.connectSignal(this._textArea, 'activate', this._do_rename.bind(this));
@@ -98,6 +112,8 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         this._window.set_default_response(Gtk.ResponseType.OK);
         this._button.get_style_context().add_class('suggested-action');
         this._validate();
+        if (!this._originalIdentity)
+            this._showSourceError();
         this._window.show_all();
         this._window.present();
         this._textArea.grab_focus_without_selecting();
@@ -116,22 +132,30 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         if (this._closed) {
             return;
         }
-        this._fileItem = fileItem;
+        this._fileItem = fileItem && this._matchesOriginal(fileItem.file) ? fileItem : null;
+        if (fileItem && !this._fileItem && !this._pending)
+            this._showSourceError();
         // Refreshing icons must not discard the text, selection or dialog.
         this._validate();
     }
 
+    _matchesOriginal(file) {
+        return this._originalIdentity !== null && this._originalFile.equal(file) &&
+            fileIdentity(file) === this._originalIdentity;
+    }
+
+    _showSourceError() {
+        this._error.label = _('The original item is no longer available.');
+        this._error.show();
+    }
+
     _validate() {
-        let text = this._textArea.text;
-        let finalPath = `${this._desktopPath}/${text}`;
-        let finalFile = Gio.File.new_for_commandline_arg(finalPath);
-        if (this._pending || !this._fileItem || text === '' || text === '.' || text === '..' || text.includes('/') ||
-           ((text == this._fileItem.fileName) && !this._allowReturnOnSameName) ||
-           (finalFile.query_exists(null) && (text !== this._fileItem.fileName))) {
-            this._button.sensitive = false;
-        } else {
-            this._button.sensitive = true;
-        }
+        const text = this._textArea.text;
+        const valid = !this._pending && this._originalIdentity && this._fileItem &&
+            text !== '' && text !== '.' && text !== '..' && !text.includes('/');
+        this._button.sensitive = Boolean(valid && (text === this._fileItem.fileName
+            ? this._allowReturnOnSameName
+            : !this._originalFile.get_parent().get_child(text).query_exists(null)));
     }
 
     _do_rename() {
@@ -140,6 +164,12 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
             return;
         }
         const fileItem = this._fileItem;
+        if (!this._matchesOriginal(fileItem.file)) {
+            this._fileItem = null;
+            this._showSourceError();
+            this._validate();
+            return;
+        }
         const name = this._textArea.text;
         if (fileItem.fileName === name) {
             this.closeWindow();
@@ -152,32 +182,24 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         this._error.hide();
         this._validate();
 
-        const complete = (_result, error) => {
-            if (this._closed)
-                return;
-
+        this._originalFile.set_display_name_async(name, GLib.PRIORITY_DEFAULT, null, (file, result) => {
             this._pending = false;
-            if (!error) {
-                this.closeWindow();
+            try {
+                file.set_display_name_finish(result);
+            } catch (error) {
+                if (this._closed)
+                    return;
+                this._textArea.editable = true;
+                this._cancelButton.sensitive = true;
+                this._error.label = `${_('Could not rename the item.')} ${error.message}`;
+                this._error.show();
+                this._validate();
+                this._textArea.grab_focus_without_selecting();
                 return;
             }
 
-            this._textArea.editable = true;
-            this._cancelButton.sensitive = true;
-            const message = error === 'noProxy'
-                ? _('File manager is unavailable.')
-                : (error.message ?? String(error));
-            this._error.label = `${_('Could not rename the item.')} ${message}`;
-            this._error.show();
-            this._validate();
-            this._textArea.grab_focus_without_selecting();
-        };
-
-        try {
-            DBusUtils.RemoteFileOperations.RenameURIRemote(fileItem.file.get_uri(), name, complete);
-        } catch (error) {
-            complete(null, error);
-        }
+            this.closeWindow();
+        });
     }
 
     closeWindow() {

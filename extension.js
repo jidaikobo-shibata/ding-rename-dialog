@@ -2,26 +2,33 @@
 
 import GLib from 'gi://GLib';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const DING_UUID = 'ding@rastersoft.com';
+const SUSHI_UUID = 'ding-sushi@jidaikobo.shibata';
 const MAX_START_FAILURES = 2;
 const STARTUP_TIME = 10 * GLib.USEC_PER_SEC;
 const DING_PATH = `/usr/share/gnome-shell/extensions/${DING_UUID}`;
+const SUSHI_PATH = GLib.build_filenamev([GLib.get_user_data_dir(), 'gnome-shell', 'extensions', SUSHI_UUID]);
 
 export default class DingRenameDialog extends Extension {
     enable() {
         const manager = Main.extensionManager;
         this._stateSignal = manager.connect('extension-state-changed', (_manager, extension) => {
-            if (extension.uuid === DING_UUID)
-                this._attach(extension);
+            if (extension.uuid === DING_UUID || extension.uuid === SUSHI_UUID)
+                this._sync();
         });
-        this._attach(manager.lookup(DING_UUID));
+        this._sync();
     }
 
     disable() {
         Main.extensionManager.disconnect(this._stateSignal);
         this._stateSignal = null;
+        this._detach();
+    }
+
+    _detach() {
         if (!this._ding)
             return;
 
@@ -32,19 +39,27 @@ export default class DingRenameDialog extends Extension {
         this._launch = null;
     }
 
-    _attach(extension) {
-        const ding = extension?.stateObj;
-        if (this._ding || ding?.path !== DING_PATH ||
-            typeof ding.launchDesktop !== 'function' || Object.hasOwn(ding, 'launchDesktop'))
+    _sync() {
+        const manager = Main.extensionManager;
+        const standard = manager.lookup(DING_UUID);
+        const sushi = manager.lookup(SUSHI_UUID);
+        const useSushi = sushi?.state === ExtensionState.ACTIVE && sushi.stateObj?.path === SUSHI_PATH;
+        const useStandard = standard?.state === ExtensionState.ACTIVE && standard.stateObj?.path === DING_PATH;
+        const ding = useSushi ? sushi.stateObj : useStandard ? standard.stateObj : null;
+        if (ding === (this._ding ?? null))
+            return;
+
+        this._detach();
+        if (typeof ding?.launchDesktop !== 'function' || Object.hasOwn(ding, 'launchDesktop'))
             return;
 
         const original = ding.launchDesktop;
-        const overlayPath = this.path;
+        const overlayPath = useSushi ? GLib.build_filenamev([this.path, 'sushi']) : this.path;
         let failures = 0;
         function recordFailure() {
             failures++;
             if (failures === MAX_START_FAILURES)
-                console.warn('DING Rename Dialog: switching to standard DING after repeated startup failures');
+                console.warn('DING Rename Dialog: restoring the original DING launcher after repeated startup failures');
         }
 
         this._launch = function () {
@@ -59,7 +74,7 @@ export default class DingRenameDialog extends Extension {
                 original.call(this);
             } catch (error) {
                 failures = MAX_START_FAILURES;
-                console.warn(`DING Rename Dialog: switching to standard DING: ${error}`);
+                console.warn(`DING Rename Dialog: restoring the original DING launcher: ${error}`);
             } finally {
                 delete this.path;
             }
