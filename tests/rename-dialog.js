@@ -8,7 +8,7 @@ const System = imports.system;
 const appPath = GLib.build_filenamev([GLib.path_get_dirname(System.programPath), '..', 'app']);
 imports.searchPath.unshift(appPath, '/usr/share/gnome-shell/extensions/ding@rastersoft.com/app');
 // Match the launcher: let the module load GTK before the test accesses it.
-const {AskRenamePopup, requestShutdown} = imports.askRenamePopup;
+const {AskRenamePopup, installKeyboardRename, requestShutdown} = imports.askRenamePopup;
 const Gtk = imports.gi.Gtk;
 
 const temporaryPath = GLib.dir_make_tmp('ding-rename-test-XXXXXX');
@@ -57,6 +57,70 @@ function settleWindow() {
         return GLib.SOURCE_REMOVE;
     });
     resizeLoop.run();
+}
+
+function checkKeyboardRename() {
+    const {DesktopManager} = imports.desktopManager;
+    const {Selection} = imports.enums;
+    const Gdk = imports.gi.Gdk;
+    function key(symbol, modifiers = 0) {
+        return {get_keyval: () => [true, symbol], get_state: () => [true, modifiers]};
+    }
+    const clicked = createItem('clicked.txt');
+    const keyboard = createItem('keyboard.txt');
+    for (const [index, item] of [clicked, keyboard].entries()) {
+        Object.assign(item, {
+            canRename: true,
+            isSelected: false,
+            isKeyboardSelected: false,
+            setSelected() { this.isSelected = true; },
+            unsetSelected() { this.isSelected = false; },
+            getCoordinates: () => [index * 100, 0],
+        });
+    }
+    const desktop = Object.assign(Object.create(DesktopManager.prototype), {
+        mainApp: app,
+        _popupCounter: 0,
+        _fileList: [clicked, keyboard],
+    });
+    const press = (symbol, modifiers) => desktop.onKeyPress(null, key(symbol, modifiers), null);
+    const startNavigation = () => {
+        desktop.unselectAll();
+        desktop.selected(clicked, Selection.ALONE);
+        desktop._setIconAsSelected(clicked);
+    };
+
+    startNavigation();
+    desktop.onKeyRelease(key(Gdk.KEY_Right), null);
+    check(desktop.getCurrentSelection(false).length === 2 && !press(Gdk.KEY_F2),
+        'stock DING counts the clicked item and the keyboard target separately');
+
+    installKeyboardRename(DesktopManager);
+    startNavigation();
+    desktop.onKeyRelease(key(Gdk.KEY_Right), null);
+    check(press(Gdk.KEY_F2) && desktop._renameWindow?._textArea.text === 'keyboard.txt',
+        'F2 opens the dialog for the item reached with the arrow key');
+    desktop._renameWindow._window.response(Gtk.ResponseType.CANCEL);
+
+    startNavigation();
+    desktop.onKeyRelease(key(Gdk.KEY_Right, Gdk.ModifierType.SHIFT_MASK), null);
+    check(!press(Gdk.KEY_F2) && !desktop._renameWindow, 'F2 does not act on a Shift selection');
+
+    startNavigation();
+    desktop.onKeyRelease(key(Gdk.KEY_Right), null);
+    desktop.selected(clicked, Selection.ALONE);
+    check(!press(Gdk.KEY_F2) && !desktop._renameWindow, 'a new click invalidates the prior keyboard target');
+
+    desktop.unselectAll();
+    desktop.selected(clicked, Selection.ALONE);
+    check(press(Gdk.KEY_F2) && desktop._renameWindow?._textArea.text === 'clicked.txt',
+        'F2 keeps working for a single mouse selection');
+    desktop._renameWindow._window.response(Gtk.ResponseType.CANCEL);
+
+    desktop._setIconAsSelected(keyboard);
+    check(press(Gdk.KEY_F2) && desktop._renameWindow?._textArea.text === 'keyboard.txt',
+        'F2 keeps working for a single keyboard selection');
+    desktop._renameWindow._window.response(Gtk.ResponseType.CANCEL);
 }
 
 try {
@@ -219,6 +283,8 @@ try {
         delete manager._desktops;
     }
     dialog._window.response(Gtk.ResponseType.CANCEL);
+    checkKeyboardRename();
+
     const shutdownItem = createItem('before-shutdown.txt');
     dialog = open(shutdownItem);
     dialog._textArea.text = 'after-shutdown.txt';
@@ -231,7 +297,7 @@ try {
     check(stopped === 1 && dialog._closed && temporaryDir.get_child('after-shutdown.txt').query_exists(null),
         'restart completes once, after the pending rename');
 
-    print('PASS: rename and recovery, stale redraw, replacement guard, bounded width, deferred shutdown');
+    print('PASS: rename and recovery, stale redraw, replacement guard, bounded width, keyboard F2, deferred shutdown');
 } finally {
     const entries = temporaryDir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
     let entry;

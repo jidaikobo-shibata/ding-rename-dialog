@@ -18,7 +18,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
-/* exported AskRenamePopup, requestShutdown */
+/* exported AskRenamePopup, installKeyboardRename, requestShutdown */
 'use strict';
 const Atk = imports.gi.Atk;
 // Load GTK 3 before Gdk so GJS selects the matching Gdk typelib.
@@ -48,6 +48,75 @@ function requestShutdown(stop) {
         pendingRename.then(stop, stop);
     else
         stop();
+}
+
+function installKeyboardRename(DesktopManager) {
+    const prototype = DesktopManager.prototype;
+    const selected = prototype.selected;
+    const keyPress = prototype.onKeyPress;
+    const keyRelease = prototype.onKeyRelease;
+    const keyboardTargets = new WeakMap();
+    const arrows = [Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down];
+    const modifiers = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.MOD1_MASK;
+
+    function rememberKeyboardTarget(manager, event) {
+        keyboardTargets.delete(manager);
+        if (manager._popupCounter !== 0 || (event.get_state()[1] & modifiers))
+            return;
+
+        const selection = manager.getCurrentSelection(false);
+        if (selection?.length !== 2)
+            return;
+
+        const target = selection.find(item => item.isKeyboardSelected && !item.isSelected);
+        const anchor = selection.find(item => item.isSelected && !item.isKeyboardSelected);
+        if (target && anchor)
+            keyboardTargets.set(manager, {target, anchor});
+    }
+
+    prototype.selected = function (...args) {
+        keyboardTargets.delete(this);
+        return selected.apply(this, args);
+    };
+
+    prototype.onKeyRelease = function (event, ...args) {
+        const handled = keyRelease.call(this, event, ...args);
+        if (arrows.includes(event.get_keyval()[1]))
+            rememberKeyboardTarget(this, event);
+        return handled;
+    };
+
+    prototype.onKeyPress = function (window, event, grid) {
+        const key = event.get_keyval()[1];
+        if (key === Gdk.KEY_F2 && this._popupCounter === 0 && !(event.get_state()[1] & modifiers)) {
+            const remembered = keyboardTargets.get(this);
+            const selection = remembered && this.getCurrentSelection(false);
+            if (selection?.length === 2 && selection.includes(remembered.target) &&
+                selection.includes(remembered.anchor) && remembered.target.isKeyboardSelected &&
+                !remembered.target.isSelected && remembered.anchor.isSelected &&
+                !remembered.anchor.isKeyboardSelected && remembered.target.canRename) {
+                keyboardTargets.delete(this);
+                this.doRename(remembered.target, false);
+                return true;
+            }
+        }
+
+        if (key !== Gdk.KEY_F2 && !arrows.includes(key))
+            keyboardTargets.delete(this);
+        const handled = keyPress.call(this, window, event, grid);
+        if (key === Gdk.KEY_Home || key === Gdk.KEY_End)
+            rememberKeyboardTarget(this, event);
+        return handled;
+    };
+}
+
+if (ARGV.includes('-E')) {
+    // The popup is imported while DING is bootstrapping. Wait until the
+    // desktop manager and any preview bindings are fully loaded.
+    GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+        installKeyboardRename(imports.desktopManager.DesktopManager);
+        return GLib.SOURCE_REMOVE;
+    });
 }
 
 function fileIdentity(file) {
