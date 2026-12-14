@@ -1,6 +1,6 @@
 # DING Rename Dialog
 
-This standalone GNOME Shell 50 add-on keeps the rename dialog visible above other application windows when you use the Desktop Icons NG (DING) extension bundled with Ubuntu 26.04. It works with the bundled DING and can also run alongside the optional Sushi preview add-on.
+This standalone GNOME Shell 50 add-on keeps the rename dialog visible above other application windows when you use the Desktop Icons NG (DING) extension bundled with Ubuntu 26.04.
 
 [GTK4 Desktop Icons NG](https://extensions.gnome.org/extension/5263/gtk4-desktop-icons-ng-ding/) and the current [upstream DING release on GNOME Extensions](https://extensions.gnome.org/extension/2087/desktop-icons-ng-ding/) already address rename visibility through their own interfaces. This add-on is a workaround specifically for Ubuntu 26.04's bundled DING.
 
