@@ -146,6 +146,13 @@ function moveFile(source, destination) {
     });
 }
 
+class RenameRecoveryError extends Error {
+    constructor(staged) {
+        const message = _('Could not restore the item. It is preserved at %s.');
+        super(message.replace('%s', () => staged.get_parse_name()));
+    }
+}
+
 async function renameVerified(source, name, identity) {
     const parent = source.get_parent();
     const destination = parent.get_child_for_display_name(name);
@@ -167,8 +174,7 @@ async function renameVerified(source, name, identity) {
                 await moveFile(staged, source);
                 needsRestore = false;
             } catch {
-                const message = _('Could not restore the item. It is preserved at %s.');
-                throw new Error(message.replace('%s', () => staged.get_parse_name()));
+                throw new RenameRecoveryError(staged);
             }
         }
         throw error;
@@ -194,6 +200,7 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         this._originalIdentity = fileIdentity(this._originalFile);
         this._sourceAvailable = this._originalIdentity !== null;
         this._pending = false;
+        this._recoveryRequired = false;
         // The trailing spaces use DING's existing Wayland dialog handling:
         // keep above desktop/application windows and hide from the window list.
         // The third space identifies this dialog for focus restoration (focus.js).
@@ -323,7 +330,7 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
     }
 
     updateFileItem(fileItem) {
-        if (this._closed) {
+        if (this._closed || this._recoveryRequired) {
             return;
         }
         this._sourceAvailable = Boolean(fileItem && this._matchesOriginal(fileItem.file));
@@ -378,32 +385,35 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         pendingRename = renameVerified(this._originalFile, name, this._originalIdentity);
         pendingRename.then(
             () => this._finishRename(),
-            error => this._finishRename(error.message));
+            error => this._finishRename(error));
     }
 
-    _finishRename(errorMessage) {
+    _finishRename(error) {
         pendingRename = null;
         this._pending = false;
         if (this._closed)
             return;
-        if (!errorMessage) {
+        if (!error) {
             this._dismiss();
             return;
         }
 
         if (stopping)
-            console.warn(`DING Rename Dialog: ${errorMessage}`);
-        this._sourceAvailable = this._matchesOriginal(this._originalFile);
-        this._textArea.editable = true;
+            console.warn(`DING Rename Dialog: ${error.message}`);
+        // Keep the recovery location visible until the user dismisses it.
+        this._recoveryRequired = error instanceof RenameRecoveryError;
+        this._sourceAvailable = !this._recoveryRequired && this._matchesOriginal(this._originalFile);
+        this._textArea.editable = !this._recoveryRequired;
         this._cancelButton.sensitive = true;
-        this._error.label = `${_('Could not rename the item.')} ${errorMessage}`;
+        this._error.selectable = this._recoveryRequired;
+        this._error.label = `${_('Could not rename the item.')} ${error.message}`;
         this._error.show();
         this._validate();
         this._textArea.grab_focus_without_selecting();
     }
 
     closeWindow() {
-        if (this._closed || this._pending)
+        if (this._closed || this._pending || this._recoveryRequired)
             return;
 
         // DING can apply a snapshot collected while the source was staged.

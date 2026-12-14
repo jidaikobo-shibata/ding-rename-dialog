@@ -237,6 +237,44 @@ try {
     check(imports.byteArray.toString(destinationBytes) === 'existing destination', 'destination is not overwritten');
     dialog._window.response(Gtk.ResponseType.CANCEL);
 
+    const recoveryItem = createItem('needs-recovery.txt');
+    dialog = open(recoveryItem);
+    dialog._textArea.text = 'occupied-destination.txt';
+    const filePrototype = Object.getPrototypeOf(recoveryItem.file);
+    const move = filePrototype.move_async;
+    let stagedFile;
+    filePrototype.move_async = function (destination, ...args) {
+        if (destination.get_basename() === 'occupied-destination.txt') {
+            stagedFile = this;
+            GLib.file_set_contents(destination.get_path(), 'concurrent destination');
+            GLib.file_set_contents(recoveryItem.file.get_path(), 'concurrent source');
+        }
+        return move.call(this, destination, ...args);
+    };
+    try {
+        dialog._textArea.emit('activate');
+        waitForRename(dialog);
+        const message = dialog._error.label;
+        check(stagedFile?.query_exists(null) && message.includes(stagedFile.get_parse_name()),
+            'a restore conflict shows the location of the staged file');
+        dialog.updateFileItem(null);
+        dialog.updateFileItem(recoveryItem);
+        dialog.updateFileItem(null);
+        dialog.closeWindow();
+        check(!dialog._closed && dialog._error.visible && dialog._error.label === message,
+            'a replacement or missing item in the redraw leaves the recovery location visible');
+        check(dialog._error.selectable && !dialog._button.sensitive,
+            'the user can copy the recovery path and cannot accidentally rename another file');
+        dialog._window.response(Gtk.ResponseType.CANCEL);
+        check(dialog._closed, 'the user can dismiss the recovery message');
+    } finally {
+        filePrototype.move_async = move;
+        if (stagedFile?.query_exists(null)) {
+            stagedFile.delete(null);
+            stagedFile.get_parent().delete(null);
+        }
+    }
+
     const folder = createItem('folder.name', true);
     dialog = open(folder, true);
     check(dialog._button.sensitive, 'new-folder unchanged name accepted');
