@@ -14,7 +14,7 @@ This standalone GNOME Shell 50 add-on keeps the rename dialog visible above othe
 
 ## File safety
 
-Renaming requires a local folder protected against other users' writes and a file ID with a high-resolution creation timestamp. The add-on creates a private staging directory before moving the file.
+Renaming requires a supported local filesystem, a folder protected against other users' writes, and a file ID with a high-resolution creation timestamp. Network mounts, unrecognized filesystem types, and folder paths containing symbolic links are rejected. The add-on creates a private staging directory before moving the file.
 
 **Overwrite risk.** If another process creates an item between GIO's destination check and the move, that item can be overwritten. This applies to both the new name and the original name during recovery. An interrupted or failed recovery can leave the file in a hidden `.ding-rename-…` directory beside the original. Successful renames are outside Nautilus's undo history.
 

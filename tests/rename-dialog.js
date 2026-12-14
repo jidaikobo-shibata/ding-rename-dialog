@@ -325,6 +325,58 @@ try {
         shared.delete(null);
     }
 
+    const mountedItem = createItem('mounted-source.txt');
+    const fileInfoPrototype = Object.getPrototypeOf(temporaryDir);
+    const queryFilesystem = fileInfoPrototype.query_filesystem_info;
+    try {
+        for (const [type, remote] of [['nfs', false], ['fuse.sshfs', false], ['ext4', true], ['unknown', false]]) {
+            fileInfoPrototype.query_filesystem_info = function (...args) {
+                if (!this.equal(temporaryDir))
+                    return queryFilesystem.apply(this, args);
+                const info = new Gio.FileInfo();
+                info.set_attribute_string('filesystem::type', type);
+                info.set_attribute_boolean('filesystem::remote', remote);
+                return info;
+            };
+            dialog = open(mountedItem);
+            dialog._textArea.text = 'mounted-result.txt';
+            dialog._textArea.emit('activate');
+            waitForRename(dialog);
+            check(!dialog._closed && dialog._error.visible && dialog._error.label.includes('local filesystem'),
+                `native mount rejected for filesystem type ${type} and remote flag ${remote}`);
+            check(mountedItem.file.query_exists(null) && !temporaryDir.get_child('mounted-result.txt').query_exists(null),
+                'refusing the mount leaves the source untouched');
+            dialog._window.response(Gtk.ResponseType.CANCEL);
+        }
+    } finally {
+        fileInfoPrototype.query_filesystem_info = queryFilesystem;
+    }
+
+    const privateFolder = createItem('private-path', true).file;
+    const folderAlias = temporaryDir.get_child('folder-alias');
+    folderAlias.make_symbolic_link(privateFolder.get_path(), null);
+    const nestedPrivate = privateFolder.get_child('nested');
+    nestedPrivate.make_directory(null);
+    const nestedAlias = folderAlias.get_child('nested');
+    const fileViaAlias = nestedAlias.get_child('linked-path-source.txt');
+    GLib.file_set_contents(fileViaAlias.get_path(), 'linked path fixture');
+    try {
+        dialog = open({file: fileViaAlias, fileName: fileViaAlias.get_basename(), isDirectory: false});
+        dialog._textArea.text = 'linked-path-result.txt';
+        dialog._textArea.emit('activate');
+        waitForRename(dialog);
+        check(!dialog._closed && dialog._error.visible && dialog._error.label.includes('symbolic link'),
+            'a symbolic link in the folder path gets a specific error');
+        check(fileViaAlias.query_exists(null) && !nestedAlias.get_child('linked-path-result.txt').query_exists(null),
+            'the file in the linked folder remains untouched');
+        dialog._window.response(Gtk.ResponseType.CANCEL);
+    } finally {
+        fileViaAlias.delete(null);
+        folderAlias.delete(null);
+        nestedPrivate.delete(null);
+        privateFolder.delete(null);
+    }
+
     const folder = createItem('folder.name', true);
     dialog = open(folder, true);
     check(dialog._button.sensitive, 'new-folder unchanged name accepted');
@@ -385,7 +437,7 @@ try {
     check(stopped === 1 && dialog._closed && temporaryDir.get_child('after-shutdown.txt').query_exists(null),
         'restart completes once, after the pending rename');
 
-    print('PASS: rename and recovery, stale redraw, identity and shared-folder guards, bounded width, keyboard F2, deferred shutdown');
+    print('PASS: rename and recovery, stale redraw, identity, mount and folder guards, bounded width, keyboard F2, deferred shutdown');
 } finally {
     const entries = temporaryDir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
     let entry;

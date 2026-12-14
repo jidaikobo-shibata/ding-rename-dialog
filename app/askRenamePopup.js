@@ -35,6 +35,9 @@ const DEFAULT_WIDTH = 440;
 const WINDOW_MARGIN = 64;
 const ENTRY_PADDING = 56;
 const ID_ATTRIBUTES = 'id::file,time::created,time::created-nsec';
+const LOCAL_FILESYSTEMS = new Set([
+    'btrfs', 'ext2', 'ext3', 'ext3/ext4', 'ext4', 'f2fs', 'tmpfs', 'xfs', 'zfs',
+]);
 const MOVE_FLAGS = Gio.FileCopyFlags.NOFOLLOW_SYMLINKS | Gio.FileCopyFlags.NO_FALLBACK_FOR_MOVE;
 let pendingRename = null;
 let stopping = false;
@@ -132,16 +135,30 @@ function fileIdentity(file) {
 }
 
 function requireTrustedParent(parent) {
-    const message = _('Rename requires a local folder that other users cannot modify.');
+    const localRequired = _('Rename requires a supported local filesystem. Network and unknown filesystems are not supported.');
+    const privateRequired = _('Rename requires a folder that other users cannot modify.');
     if (!parent?.is_native())
-        throw new Error(message);
+        throw new Error(localRequired);
 
     const uid = new Gio.Credentials().get_unix_user();
-    for (let folder = parent; folder; folder = folder.get_parent()) {
+    const folders = [];
+    for (let folder = parent; folder; folder = folder.get_parent())
+        folders.push(folder);
+
+    for (const folder of folders.reverse()) {
         const info = folder.query_info('standard::type,unix::uid,unix::mode', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+        if (info.get_file_type() === Gio.FileType.SYMBOLIC_LINK)
+            throw new Error(_('Rename is unavailable when the folder path contains a symbolic link.'));
         if (info.get_file_type() !== Gio.FileType.DIRECTORY || !info.has_attribute('unix::uid') ||
             !info.has_attribute('unix::mode'))
-            throw new Error(message);
+            throw new Error(privateRequired);
+
+        // A native path can be on a network mount, and GIO's remote flag
+        // alone does not identify every network or user-space filesystem.
+        const filesystem = folder.query_filesystem_info('filesystem::type,filesystem::remote', null);
+        if (filesystem.get_attribute_boolean('filesystem::remote') ||
+            !LOCAL_FILESYSTEMS.has(filesystem.get_attribute_string('filesystem::type')))
+            throw new Error(localRequired);
 
         const owner = info.get_attribute_uint32('unix::uid');
         const mode = info.get_attribute_uint32('unix::mode');
@@ -150,7 +167,7 @@ function requireTrustedParent(parent) {
         const sharedWrite = (mode & 0o022) !== 0;
         const protectedAncestor = !folder.equal(parent) && (mode & 0o1000) !== 0;
         if ((owner !== uid && owner !== 0) || (sharedWrite && !protectedAncestor))
-            throw new Error(message);
+            throw new Error(privateRequired);
     }
 }
 
