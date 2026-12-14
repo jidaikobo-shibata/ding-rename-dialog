@@ -6,6 +6,7 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+const SUSHI_ADDON_UUID = 'ding-sushi-addon@jidaikobo.shibata';
 const DING_UUID = 'ding@rastersoft.com';
 const SUSHI_UUID = 'ding-sushi@jidaikobo.shibata';
 const MAX_START_FAILURES = 2;
@@ -17,7 +18,8 @@ export default class DingRenameDialog extends Extension {
     enable() {
         const manager = Main.extensionManager;
         this._stateSignal = manager.connect('extension-state-changed', (_manager, extension) => {
-            if (extension.uuid === DING_UUID || extension.uuid === SUSHI_UUID)
+            if (extension.uuid === DING_UUID || extension.uuid === SUSHI_UUID ||
+                extension.uuid === SUSHI_ADDON_UUID)
                 this._sync();
         });
         this._sync();
@@ -30,6 +32,11 @@ export default class DingRenameDialog extends Extension {
     }
 
     _detach() {
+        if (this._addon) {
+            const addon = this._addon;
+            this._addon = null;
+            addon.setRenameDialogEnabled(false);
+        }
         if (!this._ding)
             return;
 
@@ -50,10 +57,19 @@ export default class DingRenameDialog extends Extension {
         const useSushi = sushi?.state === ExtensionState.ACTIVE && sushi.stateObj?.path === SUSHI_PATH;
         const useStandard = standard?.state === ExtensionState.ACTIVE && standard.stateObj?.path === DING_PATH;
         const ding = useSushi ? sushi.stateObj : useStandard ? standard.stateObj : null;
-        if (ding === (this._ding ?? null))
+        const addon = manager.lookup(SUSHI_ADDON_UUID);
+        const shared = ding === standard?.stateObj && addon?.state === ExtensionState.ACTIVE &&
+            typeof addon.stateObj?.setRenameDialogEnabled === 'function' ? addon.stateObj : null;
+        if (shared && this._addon === shared)
+            return;
+        if (!shared && !this._addon && ding === (this._ding ?? null))
             return;
 
         this._detach();
+        if (shared?.setRenameDialogEnabled(true)) {
+            this._addon = shared;
+            return;
+        }
         if (typeof ding?.launchDesktop !== 'function' || Object.hasOwn(ding, 'launchDesktop'))
             return;
 
