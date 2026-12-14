@@ -7,7 +7,6 @@ import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {RenameFocus} from './focus.js';
 
-const SUSHI_ADDON_UUID = 'ding-sushi-addon@jidaikobo.shibata';
 const DING_UUID = 'ding@rastersoft.com';
 const SUSHI_UUID = 'ding-sushi@jidaikobo.shibata';
 const MAX_START_FAILURES = 2;
@@ -19,8 +18,7 @@ export default class DingRenameDialog extends Extension {
     enable() {
         const manager = Main.extensionManager;
         this._stateSignal = manager.connect('extension-state-changed', (_manager, extension) => {
-            if (extension.uuid === DING_UUID || extension.uuid === SUSHI_UUID ||
-                extension.uuid === SUSHI_ADDON_UUID)
+            if (extension.uuid === DING_UUID || extension.uuid === SUSHI_UUID)
                 this._sync();
         });
         this._sync();
@@ -65,13 +63,14 @@ export default class DingRenameDialog extends Extension {
         const manager = Main.extensionManager;
         const standard = manager.lookup(DING_UUID);
         const sushi = manager.lookup(SUSHI_UUID);
-        const useSushi = sushi?.state === ExtensionState.ACTIVE && sushi.stateObj?.path === SUSHI_PATH;
+        const sushiState = sushi?.state === ExtensionState.ACTIVE && sushi.stateObj?.path === SUSHI_PATH
+            ? sushi.stateObj : null;
+        const useSushi = typeof sushiState?.launchDesktop === 'function';
         const useStandard = standard?.state === ExtensionState.ACTIVE && standard.stateObj?.path === DING_PATH;
         const ding = useSushi ? sushi.stateObj : useStandard ? standard.stateObj : null;
         this._setFocusProvider(ding);
-        const addon = manager.lookup(SUSHI_ADDON_UUID);
-        const shared = ding === standard?.stateObj && addon?.state === ExtensionState.ACTIVE &&
-            typeof addon.stateObj?.setRenameDialogEnabled === 'function' ? addon.stateObj : null;
+        const shared = useStandard && ding === standard.stateObj &&
+            typeof sushiState?.setRenameDialogEnabled === 'function' ? sushiState : null;
         if (shared && this._addon === shared)
             return;
         if (!shared && !this._addon && ding === (this._ding ?? null))
