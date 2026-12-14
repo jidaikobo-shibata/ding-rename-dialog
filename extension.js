@@ -65,12 +65,10 @@ export default class DingRenameDialog extends Extension {
         const sushi = manager.lookup(SUSHI_UUID);
         const sushiState = sushi?.state === ExtensionState.ACTIVE && sushi.stateObj?.path === SUSHI_PATH
             ? sushi.stateObj : null;
-        const useSushi = typeof sushiState?.launchDesktop === 'function';
-        const useStandard = standard?.state === ExtensionState.ACTIVE && standard.stateObj?.path === DING_PATH;
-        const ding = useSushi ? sushi.stateObj : useStandard ? standard.stateObj : null;
+        const ding = standard?.state === ExtensionState.ACTIVE && standard.stateObj?.path === DING_PATH
+            ? standard.stateObj : null;
         this._setFocusProvider(ding);
-        const shared = useStandard && ding === standard.stateObj &&
-            typeof sushiState?.setRenameDialogEnabled === 'function' ? sushiState : null;
+        const shared = ding && typeof sushiState?.setRenameDialogEnabled === 'function' ? sushiState : null;
         if (shared && this._addon === shared)
             return;
         if (!shared && !this._addon && ding === (this._ding ?? null))
@@ -86,7 +84,7 @@ export default class DingRenameDialog extends Extension {
 
         const original = ding.launchDesktop;
         const launchWait = new Gio.Cancellable();
-        const overlayPath = useSushi ? GLib.build_filenamev([this.path, 'sushi']) : this.path;
+        const overlayPath = this.path;
         let failures = 0;
         function recordFailure() {
             failures++;
