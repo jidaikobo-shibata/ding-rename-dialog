@@ -128,7 +128,7 @@ try {
     let dialog = open(item);
     check(dialog._window instanceof Gtk.Dialog, 'independent GTK dialog');
     check(dialog._window.get_transient_for() === null, 'not attached to desktop');
-    check(dialog._window.get_title().endsWith('  '), 'DING foreground convention');
+    check(/[^ ] {3}$/.test(dialog._window.get_title()), 'DING foreground and focus restoration marker');
     check(dialog._window.get_focus() === dialog._textArea, 'entry is GTK focus target');
     settleWindow();
     const [shortWidth] = dialog._window.get_size();

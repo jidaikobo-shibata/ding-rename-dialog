@@ -5,6 +5,7 @@ import GLib from 'gi://GLib';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {RenameFocus} from './focus.js';
 
 const SUSHI_ADDON_UUID = 'ding-sushi-addon@jidaikobo.shibata';
 const DING_UUID = 'ding@rastersoft.com';
@@ -28,6 +29,7 @@ export default class DingRenameDialog extends Extension {
     disable() {
         Main.extensionManager.disconnect(this._stateSignal);
         this._stateSignal = null;
+        this._setFocusProvider(null);
         this._detach();
     }
 
@@ -50,6 +52,15 @@ export default class DingRenameDialog extends Extension {
         this._restart(ding);
     }
 
+    _setFocusProvider(ding) {
+        if (ding === (this._focusProvider ?? null))
+            return;
+
+        this._focus?.destroy();
+        this._focusProvider = ding;
+        this._focus = ding ? new RenameFocus(ding) : null;
+    }
+
     _sync() {
         const manager = Main.extensionManager;
         const standard = manager.lookup(DING_UUID);
@@ -57,6 +68,7 @@ export default class DingRenameDialog extends Extension {
         const useSushi = sushi?.state === ExtensionState.ACTIVE && sushi.stateObj?.path === SUSHI_PATH;
         const useStandard = standard?.state === ExtensionState.ACTIVE && standard.stateObj?.path === DING_PATH;
         const ding = useSushi ? sushi.stateObj : useStandard ? standard.stateObj : null;
+        this._setFocusProvider(ding);
         const addon = manager.lookup(SUSHI_ADDON_UUID);
         const shared = ding === standard?.stateObj && addon?.state === ExtensionState.ACTIVE &&
             typeof addon.stateObj?.setRenameDialogEnabled === 'function' ? addon.stateObj : null;

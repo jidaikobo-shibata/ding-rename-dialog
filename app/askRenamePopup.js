@@ -194,11 +194,12 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         this._originalIdentity = fileIdentity(this._originalFile);
         this._sourceAvailable = this._originalIdentity !== null;
         this._pending = false;
-        // Two trailing spaces use DING's existing Wayland dialog handling:
+        // The trailing spaces use DING's existing Wayland dialog handling:
         // keep above desktop/application windows and hide from the window list.
+        // The third space identifies this dialog for focus restoration (focus.js).
         // Do not parent this window to the always-lowered desktop window.
         this._window = new Gtk.Dialog({
-            title: _('Rename') + '  ',
+            title: _('Rename') + '   ',
             application: extensionManager.mainApp,
             resizable: true,
             window_position: Gtk.WindowPosition.CENTER,
