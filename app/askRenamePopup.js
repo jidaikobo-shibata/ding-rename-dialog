@@ -123,11 +123,34 @@ function fileIdentity(file) {
     try {
         const info = file.query_info(ID_ATTRIBUTES, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
         const id = info.get_attribute_string('id::file');
-        return id
-            ? `${id}:${info.get_attribute_uint64('time::created')}:${info.get_attribute_uint32('time::created-nsec')}`
-            : null;
+        if (!id || !info.has_attribute('time::created') || !info.has_attribute('time::created-nsec'))
+            return null;
+        return `${id}:${info.get_attribute_uint64('time::created')}:${info.get_attribute_uint32('time::created-nsec')}`;
     } catch {
         return null;
+    }
+}
+
+function requireTrustedParent(parent) {
+    const message = _('Rename requires a local folder that other users cannot modify.');
+    if (!parent?.is_native())
+        throw new Error(message);
+
+    const uid = new Gio.Credentials().get_unix_user();
+    for (let folder = parent; folder; folder = folder.get_parent()) {
+        const info = folder.query_info('standard::type,unix::uid,unix::mode', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+        if (info.get_file_type() !== Gio.FileType.DIRECTORY || !info.has_attribute('unix::uid') ||
+            !info.has_attribute('unix::mode'))
+            throw new Error(message);
+
+        const owner = info.get_attribute_uint32('unix::uid');
+        const mode = info.get_attribute_uint32('unix::mode');
+        // A sticky ancestor such as /tmp still protects a trusted owner's
+        // subdirectory. The file's immediate parent must also protect new names.
+        const sharedWrite = (mode & 0o022) !== 0;
+        const protectedAncestor = !folder.equal(parent) && (mode & 0o1000) !== 0;
+        if ((owner !== uid && owner !== 0) || (sharedWrite && !protectedAncestor))
+            throw new Error(message);
     }
 }
 
@@ -155,22 +178,25 @@ class RenameRecoveryError extends Error {
 
 async function renameVerified(source, name, identity) {
     const parent = source.get_parent();
+    requireTrustedParent(parent);
     const destination = parent.get_child_for_display_name(name);
     const staging = parent.get_child(`.ding-rename-${GLib.uuid_string_random()}`);
-    staging.make_directory(null);
+    if (GLib.mkdir(staging.get_path(), 0o700) !== 0)
+        throw new Error(_('Could not create a private folder for the rename.'));
     const staged = staging.get_child(source.get_basename());
     let needsRestore = false;
     try {
-        staging.set_attribute_uint32('unix::mode', 0o700, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
         await moveFile(source, staged);
         needsRestore = true;
         if (fileIdentity(staged) !== identity)
             throw new Error(_('The original item has been replaced.'));
+        requireTrustedParent(parent);
         await moveFile(staged, destination);
         needsRestore = false;
     } catch (error) {
         if (needsRestore) {
             try {
+                requireTrustedParent(parent);
                 await moveFile(staged, source);
                 needsRestore = false;
             } catch {
@@ -181,6 +207,7 @@ async function renameVerified(source, name, identity) {
     } finally {
         if (!needsRestore) {
             try {
+                requireTrustedParent(parent);
                 staging.delete(null);
             } catch (error) {
                 console.warn(`DING Rename Dialog: could not remove temporary directory: ${error.message}`);
@@ -346,7 +373,9 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
     }
 
     _showSourceError() {
-        this._error.label = _('The original item is no longer available.');
+        this._error.label = this._originalIdentity
+            ? _('The original item is no longer available.')
+            : _('Could not verify the original item. A file ID and creation timestamp are required.');
         this._error.show();
     }
 

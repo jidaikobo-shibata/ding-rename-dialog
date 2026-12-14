@@ -257,6 +257,9 @@ try {
         const message = dialog._error.label;
         check(stagedFile?.query_exists(null) && message.includes(stagedFile.get_parse_name()),
             'a restore conflict shows the location of the staged file');
+        const stagingInfo = stagedFile.get_parent().query_info('unix::mode', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+        check((stagingInfo.get_attribute_uint32('unix::mode') & 0o777) === 0o700,
+            'staging directory is private');
         dialog.updateFileItem(null);
         dialog.updateFileItem(recoveryItem);
         dialog.updateFileItem(null);
@@ -273,6 +276,53 @@ try {
             stagedFile.delete(null);
             stagedFile.get_parent().delete(null);
         }
+    }
+
+    for (const attribute of ['time::created', 'time::created-nsec']) {
+        const unverifiedItem = createItem(`missing-${attribute}.txt`);
+        const queryInfo = unverifiedItem.file.query_info.bind(unverifiedItem.file);
+        unverifiedItem.file.query_info = (...args) => {
+            const info = queryInfo(...args);
+            info.remove_attribute(attribute);
+            return info;
+        };
+        dialog = open(unverifiedItem);
+        dialog._textArea.text = 'unverified-result.txt';
+        dialog._textArea.emit('activate');
+        check(!dialog._pending && !dialog._button.sensitive && dialog._error.visible &&
+            dialog._error.label.includes('creation timestamp'), `rename blocked without ${attribute}`);
+        check(unverifiedItem.file.query_exists(null) && !temporaryDir.get_child('unverified-result.txt').query_exists(null),
+            'missing identity metadata leaves the original file untouched');
+        dialog._window.response(Gtk.ResponseType.CANCEL);
+    }
+
+    const shared = temporaryDir.get_child('shared');
+    shared.make_directory(null);
+    shared.set_attribute_uint32('unix::mode', 0o770, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+    const nested = shared.get_child('nested');
+    nested.make_directory(null);
+    nested.set_attribute_uint32('unix::mode', 0o700, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+    try {
+        for (const dir of [shared, nested]) {
+            const file = dir.get_child('shared-source.txt');
+            GLib.file_set_contents(file.get_path(), 'shared fixture');
+            try {
+                dialog = open({file, fileName: 'shared-source.txt', isDirectory: false});
+                dialog._textArea.text = 'shared-result.txt';
+                dialog._textArea.emit('activate');
+                waitForRename(dialog);
+                check(!dialog._closed && dialog._error.visible && dialog._error.label.includes('other users'),
+                    'rename blocked when a folder in its path is writable by other users');
+                check(file.query_exists(null) && !dir.get_child('shared-result.txt').query_exists(null),
+                    'refusing a shared path leaves the original file untouched');
+                dialog._window.response(Gtk.ResponseType.CANCEL);
+            } finally {
+                file.delete(null);
+            }
+        }
+    } finally {
+        nested.delete(null);
+        shared.delete(null);
     }
 
     const folder = createItem('folder.name', true);
@@ -335,7 +385,7 @@ try {
     check(stopped === 1 && dialog._closed && temporaryDir.get_child('after-shutdown.txt').query_exists(null),
         'restart completes once, after the pending rename');
 
-    print('PASS: rename and recovery, stale redraw, replacement guard, bounded width, keyboard F2, deferred shutdown');
+    print('PASS: rename and recovery, stale redraw, identity and shared-folder guards, bounded width, keyboard F2, deferred shutdown');
 } finally {
     const entries = temporaryDir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
     let entry;
