@@ -37,17 +37,21 @@ function open(item, allow = false) {
     return new AskRenamePopup(manager, item, allow, () => closed++);
 }
 
-function waitForRename(dialog) {
+function waitWhile(pending) {
     let expired = false;
     const timeout = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 5, () => {
         expired = true;
         return GLib.SOURCE_REMOVE;
     });
-    while (dialog._pending && !expired)
+    while (pending() && !expired)
         Gtk.main_iteration_do(true);
     if (!expired)
         GLib.source_remove(timeout);
-    check(!expired, 'rename completes within five seconds');
+    check(!expired, 'asynchronous work completes within five seconds');
+}
+
+function waitForRename(dialog) {
+    waitWhile(() => dialog._pending || dialog._nameCheck?.cancellable);
 }
 
 function settleWindow() {
@@ -147,21 +151,30 @@ try {
         check(!dialog._button.sensitive, `invalid name disabled: ${name}`);
     }
 
-    const longName = 'x'.repeat(300);
-    dialog._textArea.text = longName;
+    const failedName = 'destination-created-during-rename.txt';
+    const conflictingFile = temporaryDir.get_child(failedName);
+    const originalMatches = dialog._matchesOriginal.bind(dialog);
+    dialog._matchesOriginal = file => {
+        dialog._matchesOriginal = originalMatches;
+        const matches = originalMatches(file);
+        GLib.file_set_contents(conflictingFile.get_path(), 'conflict');
+        return matches;
+    };
+    dialog._textArea.text = failedName;
     dialog._textArea.emit('activate');
-    check(dialog._pending, 'wait for the filesystem result');
+    check(dialog._nameCheck?.submit && !dialog._button.sensitive,
+        'Enter waits for an in-flight name check');
     dialog._textArea.emit('activate');
-    dialog.closeWindow();
-    check(count === 1, 'pending dialog remains open');
     waitForRename(dialog);
     check(!dialog._closed && dialog._error.visible, 'actual filesystem failure shown');
+    conflictingFile.delete(null);
     dialog.updateFileItem(null);
     dialog.closeWindow();
-    check(!dialog._closed && dialog._error.visible && dialog._textArea.text === longName,
+    waitForRename(dialog);
+    check(!dialog._closed && dialog._error.visible && dialog._textArea.text === failedName,
         'a stale missing-file snapshot does not discard the error or its input');
     check(dialog._button.sensitive, 'retry stays enabled after a stale snapshot for a restored source');
-    check(dialog._textArea.text === longName && dialog._textArea.editable, 'failure keeps input editable');
+    check(dialog._textArea.editable, 'failure keeps input editable');
 
     const newName = `renamed-${GLib.uuid_string_random()}.txt`;
     dialog._textArea.text = newName;
@@ -169,6 +182,7 @@ try {
     dialog.updateFileItem(null);
     check(!dialog._button.sensitive, 'cannot submit during icon refresh');
     dialog.updateFileItem({...item, file: temporaryDir.get_child('example.txt')});
+    waitForRename(dialog);
     const restored = dialog._textArea.get_selection_bounds();
     check(dialog._textArea.text === newName && dialog._button.sensitive && restored[0] &&
         restored[1] === 2 && restored[2] === 5, 'input and selection survive same-file refresh');
@@ -192,6 +206,7 @@ try {
             dialog.updateFileItem(replacement);
         }
         dialog._textArea.emit('activate');
+        waitForRename(dialog);
         check(!dialog._pending && !dialog._button.sensitive && dialog._error.visible,
             'replacement at same path rejected with or without redraw');
         check(replacement.file.query_exists(null) && !temporaryDir.get_child(target).query_exists(null),
@@ -425,9 +440,64 @@ try {
     dialog._window.response(Gtk.ResponseType.CANCEL);
     checkKeyboardRename();
 
+    const delayedItem = createItem('delayed-source.txt');
+    const takenName = createItem('delayed-taken.txt').fileName;
+    const filePrototypeForCheck = Object.getPrototypeOf(delayedItem.file);
+    const queryAsync = filePrototypeForCheck.query_info_async;
+    const queryExists = filePrototypeForCheck.query_exists;
+    const delayedChecks = new Map();
+    let completed = 0;
+    filePrototypeForCheck.query_exists = function () {
+        throw new Error('Destination validation must not call query_exists synchronously');
+    };
+    filePrototypeForCheck.query_info_async = function (attributes, flags, priority, cancellable, callback) {
+        delayedChecks.set(this.get_basename(), {
+            cancellable,
+            release: () => {
+                // Deliver canceled requests too, to cover backends that
+                // completed their work just before receiving cancellation.
+                queryAsync.call(this, attributes, flags, priority, null, (file, result) => {
+                    callback(file, result);
+                    completed++;
+                });
+            },
+        });
+    };
+    try {
+        dialog = open(delayedItem);
+        dialog._textArea.text = 'delayed-available.txt';
+        dialog._textArea.emit('activate');
+        dialog._textArea.text = takenName;
+        check(delayedChecks.get('delayed-available.txt').cancellable.is_cancelled(),
+            'typing a new name cancels the old check');
+        delayedChecks.get(takenName).release();
+        waitWhile(() => completed < 1);
+        check(!dialog._button.sensitive, 'current name is taken');
+        delayedChecks.get('delayed-available.txt').release();
+        waitWhile(() => completed < 2);
+        check(!dialog._button.sensitive && !dialog._pending && !dialog._closed,
+            'a late successful check cannot enable Rename or submit old input');
+
+        dialog._textArea.text = 'delayed-close.txt';
+        dialog._textArea.emit('activate');
+        dialog._window.response(Gtk.ResponseType.CANCEL);
+        check(delayedChecks.get('delayed-close.txt').cancellable.is_cancelled(),
+            'dismissing the window cancels the pending check');
+        delayedChecks.get('delayed-close.txt').release();
+        waitWhile(() => completed < 3);
+        check(dialog._closed && !dialog._pending, 'a callback after close cannot rename the file');
+    } finally {
+        filePrototypeForCheck.query_info_async = queryAsync;
+        filePrototypeForCheck.query_exists = queryExists;
+    }
+    check(delayedItem.file.query_exists(null) && !temporaryDir.get_child('delayed-available.txt').query_exists(null) &&
+        !temporaryDir.get_child('delayed-close.txt').query_exists(null),
+        'stale and canceled checks leave the source untouched');
+
     const shutdownItem = createItem('before-shutdown.txt');
     dialog = open(shutdownItem);
     dialog._textArea.text = 'after-shutdown.txt';
+    waitForRename(dialog);
     dialog._textArea.emit('activate');
     let stopped = 0;
     requestShutdown(() => stopped++);
@@ -437,7 +507,7 @@ try {
     check(stopped === 1 && dialog._closed && temporaryDir.get_child('after-shutdown.txt').query_exists(null),
         'restart completes once, after the pending rename');
 
-    print('PASS: rename and recovery, stale redraw, identity, mount and folder guards, bounded width, keyboard F2, deferred shutdown');
+    print('PASS: rename and recovery, stale redraw, identity, mount and folder guards, async name checks, bounded width, keyboard F2, deferred shutdown');
 } finally {
     const entries = temporaryDir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
     let entry;

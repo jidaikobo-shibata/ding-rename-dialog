@@ -245,6 +245,7 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         this._sourceAvailable = this._originalIdentity !== null;
         this._pending = false;
         this._recoveryRequired = false;
+        this._nameCheck = null;
         // The trailing spaces use DING's existing Wayland dialog handling:
         // keep above desktop/application windows and hide from the window list.
         // The third space identifies this dialog for focus restoration (focus.js).
@@ -367,6 +368,7 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
 
     _cleanAll() {
         this._closed = true;
+        this._cancelNameCheck();
         GLib.source_remove(this._sizeTimer);
         this.disconnectAllSignals();
         this._extensionManager.hidePopup();
@@ -396,20 +398,73 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         this._error.show();
     }
 
+    _cancelNameCheck() {
+        const check = this._nameCheck;
+        this._nameCheck = null;
+        check?.cancellable?.cancel();
+    }
+
     _validate() {
         const text = this._textArea.text;
         const valid = !stopping && !this._pending && this._sourceAvailable &&
             text !== '' && text !== '.' && text !== '..' && !text.includes('/');
-        this._button.sensitive = Boolean(valid && (text === this._originalName
-            ? this._allowReturnOnSameName
-            : !this._originalFile.get_parent().get_child(text).query_exists(null)));
+        if (!valid || text === this._originalName) {
+            this._cancelNameCheck();
+            this._button.sensitive = Boolean(valid && this._allowReturnOnSameName);
+            return;
+        }
+
+        if (this._nameCheck?.text === text) {
+            this._button.sensitive = this._nameCheck.available;
+            return;
+        }
+
+        this._cancelNameCheck();
+        this._button.sensitive = false;
+        const check = {text, available: false, submit: false, cancellable: new Gio.Cancellable()};
+        this._nameCheck = check;
+        try {
+            const destination = this._originalFile.get_parent().get_child_for_display_name(text);
+            destination.query_info_async('standard::type', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                GLib.PRIORITY_DEFAULT, check.cancellable, (file, result) => {
+                    let error;
+                    try {
+                        file.query_info_finish(result);
+                    } catch (queryError) {
+                        error = queryError;
+                    }
+                    this._finishNameCheck(check, error);
+                });
+        } catch (error) {
+            this._finishNameCheck(check, error);
+        }
+    }
+
+    _finishNameCheck(check, error) {
+        if (this._closed || this._nameCheck !== check)
+            return;
+
+        check.cancellable = null;
+        check.available = error?.matches?.(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND) ?? false;
+        if (error && !check.available && !this._error.visible) {
+            this._error.label = `${_('Could not check the new name.')} ${error.message}`;
+            this._error.show();
+        }
+
+        this._validate();
+        if (check.submit && this._button.sensitive)
+            this._do_rename();
     }
 
     _do_rename() {
         this._validate();
-        if (!this._button.sensitive) {
+        if (this._nameCheck?.cancellable) {
+            this._nameCheck.submit = true;
             return;
         }
+        if (!this._button.sensitive)
+            return;
+
         if (!this._matchesOriginal(this._originalFile)) {
             this._sourceAvailable = false;
             this._showSourceError();
